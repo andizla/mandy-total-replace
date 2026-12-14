@@ -71,18 +71,21 @@ The installer:
 1. Auto-detects the game folder (searching for `game_scarlett_master.exe` near the VODKA folder)
    and the VODKA folder.
 2. Verifies all 40,426 `.opus` files against `checksums.sha256` before doing anything else.
-3. Validates the mod tree with `vicerpf mod check` (must report **0 errors**).
-4. Rebuilds the archives locally with `vicerpf mod pack` into `<vodka>\mods\rpf\`, showing an ASCII
-   progress bar during the operation.
-5. Backs up original game archives to `<game>\mandy-voice-backup\` before replacing them, and
-   links/points the game archives at the rebuilt copies (hardlink when possible, with a clear
-   warning and loader redirect fallback otherwise). Existing backups and links are reused on
-   re-run; no original data is deleted.
-6. Installs `mandy-voice.asi`, `mandy-voice.ini` and `mandy-love.asi` into `<vodka>\mods\`.
-7. Verifies the rebuilt archives with `vicerpf verify` and prints their SHA-256 hashes.
+3. If an earlier run left the original archives in `<game>\mandy-voice-backup\`, moves them back
+   into the game folder, because `vicerpf` checks and rebuilds against the originals there.
+4. Validates the mod tree with `vicerpf mod check` (must report **0 errors**).
+5. Rebuilds the archives locally with `vicerpf mod pack` into a staging folder under
+   `<vodka>\mods\rpf\`, showing an ASCII progress bar during the operation.
+6. Verifies the rebuilt archives with `vicerpf verify`, prints their SHA-256 hashes and publishes
+   them into `<vodka>\mods\rpf\`.
+7. Installs `mandy-voice.asi`, `mandy-voice.ini` and `mandy-love.asi` into `<vodka>\mods\`.
+8. Only then moves the original game archives to `<game>\mandy-voice-backup\` and links the game
+   archives to the rebuilt copies (hardlink when possible, with a clear warning and loader
+   redirect fallback otherwise). No original data is deleted.
 
-Re-running the installer is safe: it detects an existing install, never double-backs-up, and
-never deletes unrelated files. A log of each run is written to `install.log` next to the script.
+A run that fails before step 8 leaves the game folder as it was. Re-running the installer is
+safe: it rebuilds from the originals again and never deletes unrelated files. A log of each run
+is written to `install.log` next to the script.
 
 Start the game through VODKA as usual. The loader writes `<vodka>\mods\mandy-voice.log`.
 

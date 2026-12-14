@@ -14,9 +14,13 @@ $VodkaResolved = (Resolve-Path -LiteralPath $Vodka).Path
 
 $Mods = Join-Path $VodkaResolved 'mods'
 $statePath = Join-Path $Mods 'mandy-voice-install-state.json'
+# ConvertFrom-Json -AsHashtable does not exist in Windows PowerShell 5.1.
 $state = @{}
 if (Test-Path -LiteralPath $statePath) {
-  try { $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable } catch { $state = @{} }
+  try {
+    $o = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    foreach ($prop in $o.PSObject.Properties) { $state[$prop.Name] = $prop.Value }
+  } catch { $state = @{} }
 }
 if (-not $Game -and $state.ContainsKey('game')) { $Game = $state['game'] }
 if (-not $Game) {
