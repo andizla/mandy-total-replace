@@ -21,26 +21,50 @@ $Vicerpf = Join-Path $Repo 'tools\vicerpf\vicerpf.exe'
 $Checksums = Join-Path $Repo 'checksums.sha256'
 $ExpectedCount = 48569
 $ArchiveRel = @('pack\story000\story000.rpf', 'pack\story000_restofworld\story000_restofworld.rpf')
+# Archives an earlier version of this mod rebuilt and this version leaves alone.
+$RetiredRel = @('audio.rpf')
+
+$script:BarActive = $false
 
 function Write-Log([string]$Message) {
   $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
   Add-Content -LiteralPath $Log -Value $line -Encoding UTF8
+  # A progress bar leaves the cursor on its own line; finish that line before printing.
+  if ($script:BarActive) { [Console]::WriteLine(''); $script:BarActive = $false }
   Write-Host $line
 }
 
+# The bar is redrawn in place with a carriage return, which only works while the whole line fits
+# in the window. So the line is sized to the window and never reaches its last column.
 function Write-Progress-Bar([int]$Percent, [string]$Stage) {
   $p = [Math]::Max(0, [Math]::Min(100, $Percent))
-  $filled = [int][Math]::Floor($p / 2)
-  $bar = ('█' * $filled) + ('░' * (50 - $filled))
-  $text = "`r[{0}] {1,3}% | stage: {2}" -f $bar, $p, $Stage
-  $pad = 72 - $text.Length
-  if ($pad -gt 0) { $text += (' ' * $pad) }
-  [Console]::Write($text)
+  $width = 80
+  try { if ([Console]::WindowWidth -gt 0) { $width = [Console]::WindowWidth } } catch { }
+  $room = [Math]::Max(20, $width - 1)
+  $tail = ' {0,3}% | {1}' -f $p, $Stage
+  $barLen = [Math]::Max(10, [Math]::Min(50, $room - $tail.Length - 2))
+  $filled = [int][Math]::Floor($p * $barLen / 100)
+  $text = '[' + ('█' * $filled) + ('░' * ($barLen - $filled)) + ']' + $tail
+  if ($text.Length -gt $room) { $text = $text.Substring(0, $room) }
+  [Console]::Write("`r" + $text.PadRight($room))
+  $script:BarActive = $true
 }
 
 function Complete-Progress-Bar([string]$Stage) {
   Write-Progress-Bar 100 $Stage
   [Console]::WriteLine('')
+  $script:BarActive = $false
+}
+
+# ConvertFrom-Json -AsHashtable does not exist in Windows PowerShell 5.1.
+function Read-State([string]$Path) {
+  $h = @{}
+  if (-not (Test-Path -LiteralPath $Path)) { return $h }
+  try {
+    $o = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    foreach ($prop in $o.PSObject.Properties) { $h[$prop.Name] = $prop.Value }
+  } catch { $h = @{} }
+  return $h
 }
 
 function Test-Hardlink([string]$Path, [string]$Target) {
@@ -123,10 +147,60 @@ foreach ($file in $allFiles) {
 Complete-Progress-Bar "audio verified ($ExpectedCount files)"
 Write-Log "Verified $ExpectedCount opus files against checksums.sha256"
 
+# vicerpf checks and rebuilds against the original archives in the game folder, so they must be
+# there from here on. If an earlier run (finished or failed) left them in $Backup, put them back
+# first. They are moved to $Backup again in stage 7, only after the rebuilt archives are verified.
+function Restore-Original([string]$GamePath, [string]$Rel) {
+  $backupPath = Join-Path $Backup $Rel
+  if (-not (Test-Path -LiteralPath $backupPath)) { return }
+  if (Test-Path -LiteralPath $GamePath) {
+    # The original is in $Backup, so the game-path file is an earlier rebuild of ours.
+    Remove-Item -LiteralPath $GamePath -Force
+    Write-Log "Removed earlier rebuild from the game folder: $GamePath"
+  }
+  $parent = Split-Path -Parent $GamePath
+  New-Item -ItemType Directory -Force -Path $parent | Out-Null
+  Move-Item -LiteralPath $backupPath -Destination $GamePath -Force
+  Write-Log "Restored original archive: $backupPath -> $GamePath"
+}
+
+# The loader redirects to every archive it finds under mods\rpf, so a rebuild left by an earlier
+# version would still be played. Only remove one that this mod is known to have made.
+function Remove-Retired([string]$Rel) {
+  $built = Join-Path $Rpf $Rel
+  $gamePath = Join-Path $GameResolved $Rel
+  $hasBackup = Test-Path -LiteralPath (Join-Path $Backup $Rel)
+  $listed = $state.ContainsKey('archives') -and (@($state['archives']) -contains $Rel)
+  if ($hasBackup) {
+    Restore-Original $gamePath $Rel
+  } elseif ($listed -and (Test-Hardlink $gamePath $built)) {
+    Write-Log "WARNING: $gamePath is an earlier rebuild and its original is not in $Backup. Restore it from your own backup."
+  }
+  if (-not (Test-Path -LiteralPath $built)) { return }
+  if ($hasBackup -or $listed) {
+    Remove-Item -LiteralPath $built -Force
+    Write-Log "Removed rebuild from an earlier version: $built"
+  } else {
+    Write-Log "WARNING: $built is not part of this version, but the loader will still use it. Move it away if an earlier version of this mod made it."
+  }
+}
+
+$state = Read-State $Marker
+if ($DryRun) {
+  Write-Log 'DryRun: originals are not moved back from the backup folder; the check below fails if they are there'
+} else {
+  foreach ($rel in $ArchiveRel) { Restore-Original (Join-Path $GameResolved $rel) $rel }
+  foreach ($rel in $RetiredRel) { Remove-Retired $rel }
+}
+
 # -- Stage 2: validate tree with vicerpf --------------------------------------------------------
 Write-Progress-Bar 31 'vicerpf mod check'
+# vicerpf writes warnings to stderr; they must be logged, not turned into a script error.
+$ErrorActionPreference = 'Continue'
 & $Vicerpf --exe $Exe mod check $GameResolved $AudioDir 2>&1 | ForEach-Object { Write-Log "vicerpf check: $_" }
-if ($LASTEXITCODE -ne 0) { throw "vicerpf mod check failed (exit $LASTEXITCODE)" }
+$checkExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($checkExit -ne 0) { throw "vicerpf mod check failed (exit $checkExit)" }
 Write-Log 'vicerpf mod check: 0 errors'
 
 if ($DryRun) {
@@ -141,11 +215,6 @@ New-Item -ItemType Directory -Force -Path $Mods, $Rpf, $Backup | Out-Null
 # Always pack into a staging folder so a previous run's hardlinks/backup are never overwritten.
 if (Test-Path -LiteralPath $StageDir) { Remove-Item -LiteralPath $StageDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
-
-$state = @{}
-if (Test-Path -LiteralPath $Marker) {
-  try { $state = Get-Content -LiteralPath $Marker -Raw | ConvertFrom-Json -AsHashtable } catch { $state = @{} }
-}
 
 function Backup-Original([string]$GamePath, [string]$Rel) {
   $backupPath = Join-Path $Backup $Rel
@@ -169,7 +238,7 @@ function Backup-Original([string]$GamePath, [string]$Rel) {
 $archiveJobs = @()
 foreach ($rel in $ArchiveRel) {
   $gamePath = Join-Path $GameResolved $rel
-  Backup-Original $gamePath $rel | Out-Null
+  if (-not (Test-Path -LiteralPath $gamePath)) { throw "Original archive not found in the game folder: $gamePath" }
   $archiveJobs += $rel
 }
 
@@ -182,8 +251,9 @@ foreach ($rel in $archiveJobs) { $totalExpected += [int64]$expectedApprox[$rel] 
 $packLog = Join-Path $Repo 'pack.log'
 $packJob = Start-Job -ScriptBlock {
   param($vicerpf, $exe, $game, $audio, $rpf, $log)
+  $ErrorActionPreference = 'Continue'
   & $vicerpf --exe $exe mod pack $game $audio -o $rpf *>&1 | Out-File -LiteralPath $log -Encoding UTF8
-  exit $LASTEXITCODE
+  "PACK_EXIT=$LASTEXITCODE"
 } -ArgumentList $Vicerpf, $Exe, $GameResolved, $AudioDir, $StageDir, $packLog
 
 Write-Progress-Bar 35 'packing story000.rpf'
@@ -191,22 +261,28 @@ $tick = 0
 while ($packJob.State -eq 'Running') {
   $total = 0L
   foreach ($rel in $archiveJobs) {
+    # vicerpf writes each archive as <name>.partial and renames it when it is complete.
     $p = Join-Path $StageDir $rel
     if (Test-Path -LiteralPath $p) { $total += (Get-Item -LiteralPath $p).Length }
+    elseif (Test-Path -LiteralPath "$p.partial") { $total += (Get-Item -LiteralPath "$p.partial").Length }
   }
   $pct = [int](35 + 50 * [Math]::Min(1.0, ($total / [double]$totalExpected)))
-  Write-Progress-Bar $pct 'packing story000.rpf / story000_restofworld.rpf'
+  Write-Progress-Bar $pct ('packing, {0:N1} of {1:N1} GB' -f ($total / 1GB), ($totalExpected / 1GB))
   $tick++
   if ($tick -eq 1 -or ($tick % 60) -eq 0) { Write-Log "Packing in progress ($pct%)" }
   Start-Sleep -Milliseconds 500
 }
-Receive-Job -Job $packJob | ForEach-Object { Write-Log "vicerpf pack: $_" }
-$packExit = $packJob.ChildJobs[0].JobStateInfo.Reason
+$packExit = $null
+foreach ($o in @(Receive-Job -Job $packJob -ErrorAction SilentlyContinue)) {
+  if ("$o" -match '^PACK_EXIT=(-?\d+)$') { $packExit = [int]$Matches[1] } else { Write-Log "vicerpf pack: $o" }
+}
+$packState = $packJob.State
 if (Test-Path -LiteralPath $packLog) {
   Get-Content -LiteralPath $packLog | ForEach-Object { Write-Log "vicerpf pack: $_" }
 }
 Remove-Job -Job $packJob -Force
-if ($packExit) { throw "vicerpf mod pack failed: $($packExit.Message)" }
+if ($null -eq $packExit) { throw "vicerpf mod pack did not finish (job state: $packState); see $packLog" }
+if ($packExit -ne 0) { throw "vicerpf mod pack failed (exit $packExit); see $packLog" }
 Complete-Progress-Bar 'archives packed'
 Write-Log 'vicerpf mod pack completed'
 
@@ -215,8 +291,11 @@ Write-Progress-Bar 87 'verifying rebuilt archives'
 foreach ($rel in $archiveJobs) {
   $staged = Join-Path $StageDir $rel
   if (-not (Test-Path -LiteralPath $staged)) { throw "Rebuilt archive missing in staging: $staged" }
+  $ErrorActionPreference = 'Continue'
   & $Vicerpf --exe $Exe verify $staged 2>&1 | ForEach-Object { Write-Log "verify $rel : $_" }
-  if ($LASTEXITCODE -ne 0) { throw "vicerpf verify failed for $rel" }
+  $verifyExit = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
+  if ($verifyExit -ne 0) { throw "vicerpf verify failed for $rel (exit $verifyExit)" }
   $hash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
   Write-Log "SHA256 $rel : $hash"
   $final = Join-Path $Rpf $rel
@@ -250,6 +329,10 @@ Get-ChildItem -LiteralPath $Mods -Filter 'vicerpf_mods.dll' -ErrorAction Silentl
 }
 
 # -- Stage 7: point game at rebuilt archives ----------------------------------------------------
+# The rebuilt archives are verified and published, so the originals can leave the game folder now.
+foreach ($rel in $archiveJobs) {
+  Backup-Original (Join-Path $GameResolved $rel) $rel | Out-Null
+}
 if (-not $NoHardlink) {
   foreach ($rel in $archiveJobs) {
     $built = Join-Path $Rpf $rel
@@ -264,8 +347,8 @@ if (-not $NoHardlink) {
         Write-Log "WARNING: hardlink failed for $gamePath ($($_.Exception.Message)). Original is safe in $backupPath; loader redirect will be used."
       }
     } elseif (Test-Path -LiteralPath $gamePath) {
-      # The game-path file is our own previous rebuild (pristine originals were moved to
-      # $Backup before packing), so it is superseded: replace it with a hardlink to the
+      # The game-path file could not be moved to $Backup (one is already there), so it is
+      # our own previous rebuild and is superseded: replace it with a hardlink to the
       # freshly built archive so both paths stay the same data.
       try {
         Remove-Item -LiteralPath $gamePath -Force

@@ -23,7 +23,7 @@ replaced with Mandy's voice. The model swap itself is the upstream **Mandy Love*
 > ```
 >
 > `install.ps1` also automatically backs up the originals to `<game>\mandy-voice-backup\`
-> before replacing them (step 5 below), and `uninstall.ps1` restores them from there.
+> before replacing them (step 8 below), and `uninstall.ps1` restores them from there.
 > Keep at least one pristine copy outside the game folder if you can.
 
 ## What is new in v2.0.0 (2026-12-14 final)
@@ -128,19 +128,23 @@ The installer:
 1. Auto-detects the game folder (searching for `game_scarlett_master.exe` near the VODKA folder)
    and the VODKA folder.
 2. Verifies all 48,569 `.opus` files against `checksums.sha256` before doing anything else.
-3. Validates the mod tree with `vicerpf mod check` (must report **0 errors**).
-4. Rebuilds the archives locally with `vicerpf mod pack` into `<vodka>\mods\rpf\`, showing an ASCII
-   progress bar during the operation.
-5. **Backs up original game archives to `<game>\mandy-voice-backup\` before replacing them**, and
-   links/points the game archives at the rebuilt copies (hardlink when possible, with a clear
-   warning and loader redirect fallback otherwise). Existing backups and links are reused on
-   re-run; no original data is deleted. (This is in addition to — not instead of — your own
-   backup; see the box at the top.)
-6. Installs `mandy-voice.asi`, `mandy-voice.ini` and `mandy-love.asi` into `<vodka>\mods\`.
-7. Verifies the rebuilt archives with `vicerpf verify` and prints their SHA-256 hashes.
+3. If an earlier run left the original archives in `<game>\mandy-voice-backup\`, moves them back
+   into the game folder, because `vicerpf` checks and rebuilds against the originals there.
+   When upgrading from v1.0.1, also restores the original `audio.rpf` and removes the v1.0.1
+   rebuild from `<vodka>\mods\rpf\`, because the loader uses every archive it finds there.
+4. Validates the mod tree with `vicerpf mod check` (must report **0 errors**).
+5. Rebuilds the archives locally with `vicerpf mod pack` into a staging folder under
+   `<vodka>\mods\rpf\`, showing an ASCII progress bar during the operation.
+6. Verifies the rebuilt archives with `vicerpf verify`, prints their SHA-256 hashes and publishes
+   them into `<vodka>\mods\rpf\`.
+7. Installs `mandy-voice.asi`, `mandy-voice.ini` and `mandy-love.asi` into `<vodka>\mods\`.
+8. Only then moves the original game archives to `<game>\mandy-voice-backup\` and links the game
+   archives to the rebuilt copies (hardlink when possible, with a clear warning and loader
+   redirect fallback otherwise). No original data is deleted.
 
-Re-running the installer is safe: it detects an existing install, never double-backs-up, and
-never deletes unrelated files. A log of each run is written to `install.log` next to the script.
+A run that fails before step 8 leaves the game folder as it was. Re-running the installer is
+safe: it rebuilds from the originals again and never deletes unrelated files. A log of each run
+is written to `install.log` next to the script.
 
 Start the game through VODKA as usual. The loader writes `<vodka>\mods\mandy-voice.log`.
 
